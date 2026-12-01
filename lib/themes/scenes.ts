@@ -140,7 +140,6 @@ export function sceneWechatCover(
 ): WechatCover {
   return {
     ...current,
-    useDocumentTitle: current.title ? current.useDocumentTitle : true,
     backgroundColor: style.pageBackground,
     textColor: style.textColor,
     overlayOpacity: 0,

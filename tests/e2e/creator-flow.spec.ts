@@ -103,7 +103,7 @@ test("手动分页刷新后仍生效，模板不会修改正文", async ({ page 
   await page.screenshot({ path: testInfo.outputPath("workbench.png"), fullPage: true });
 });
 
-test("刷新后恢复旧版本，并保留被恢复前的内容", async ({ page }) => {
+test("历史列表用文章标题区分同名版本，刷新后仍可恢复旧稿", async ({ page }) => {
   const editor = page.locator(".cm-content").first();
   await editor.fill(article);
   await page.getByRole("button", { name: "历史版本", exact: true }).click();
@@ -119,18 +119,16 @@ test("刷新后恢复旧版本，并保留被恢复前的内容", async ({ page 
     .toContain("修改后的新版本");
   await page.reload();
   await page.getByRole("button", { name: "历史版本", exact: true }).click();
-  await page
-    .getByRole("button", { name: /^查看版本/ })
-    .first()
-    .click();
+  await page.getByRole("button", { name: /^查看版本 一次简单的分享/ }).click();
   await expect(page.getByLabel("版本内容")).toContainText("一次简单的分享");
   await page.getByRole("button", { name: "恢复此版本", exact: true }).click();
   await expect(editor).toContainText("一次简单的分享");
   await page.getByRole("button", { name: "历史版本", exact: true }).click();
-  await page
-    .getByRole("button", { name: /^查看版本/ })
-    .first()
-    .click();
+  const oldVersion = page.getByRole("button", { name: /^查看版本 一次简单的分享/ });
+  const newVersion = page.getByRole("button", { name: /^查看版本 修改后的新版本/ });
+  await expect(oldVersion).toBeVisible();
+  await expect(newVersion).toBeVisible();
+  await newVersion.click();
   await expect(page.getByLabel("版本内容")).toContainText("修改后的新版本");
 });
 
@@ -253,4 +251,209 @@ test("公众号模板与发布包复用预览配置", async ({ page }, testInfo)
       [500, 500],
     ]),
   );
+});
+
+test("修订图片正文后，在两个发布入口核对文案，刷新保留选择", async ({ page }) => {
+  const editor = page.locator(".cm-content").first();
+  await editor.fill("# 初稿标题\n\n旧的说明。");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  await tab("发布文案").click();
+  await page.getByRole("textbox", { name: "标题", exact: true }).fill("手写发布标题");
+  await button("自动填充").click();
+  const tag = page.getByRole("textbox", { name: "标签", exact: true });
+  await tag.fill("周末");
+  await page.getByRole("textbox", { name: "标题", exact: true }).click();
+  await expect(button("#周末")).toBeVisible();
+  await tab("图片正文").click();
+  await editor.fill("# 修订标题\n\n补充：请带水。");
+  await button("准备发布").click();
+  await expect(page.getByRole("textbox", { name: "正文", exact: true })).toHaveValue("旧的说明。");
+  await button("保留当前标题").click();
+  await button("关闭").click();
+  await expect(page.getByRole("status", { name: "已保存", exact: true })).toBeVisible({
+    timeout: 10000,
+  });
+  await page.reload();
+  await tab("发布文案").click();
+  await expect(button("保留当前标题")).toHaveCount(0);
+  await button("更新发布正文").click();
+  await expect(page.getByRole("textbox", { name: "正文", exact: true })).toHaveValue(
+    "补充：请带水。",
+  );
+  await expect(page.getByRole("textbox", { name: "标题", exact: true })).toHaveValue(
+    "手写发布标题",
+  );
+  await expect(button("#周末")).toBeVisible();
+});
+
+test("已有发布文案的旧稿第一次修订时可以核对，整篇换稿后不会沿用提醒", async ({ page }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const replaceArticle = async (value: string) => {
+    await button("粘贴我的内容").click();
+    await page.getByRole("textbox", { name: "粘贴我的内容", exact: true }).fill(value);
+    await button("使用这篇内容").click();
+  };
+  await replaceArticle(
+    "---\nxhs:\n  title: 手写标题\n  content: 手写导读\n---\n# 旧稿\n\n旧说明。",
+  );
+  await page.locator(".cm-content").first().fill("# 旧稿\n\n新说明。");
+  await button("准备发布").click();
+  await expect(button("更新发布正文")).toBeVisible();
+  await expect(button("更新发布标题")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "正文", exact: true })).toHaveValue("手写导读");
+  await button("关闭").click();
+  await replaceArticle("# 新文章\n\n另起一篇。");
+  await button("准备发布").click();
+  await expect(button("更新发布正文")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "正文", exact: true })).toHaveValue("");
+});
+
+test("公众号两个尺寸默认跟随文章标题，主动关闭后可导出无字封面", async ({ page }) => {
+  await page.locator(".cm-content").first().fill("# 运河散步手记\n\n从桥西出发。");
+  await page.getByRole("tab", { name: "公众号", exact: true }).click();
+  await page.getByRole("button", { name: "准备发布", exact: true }).click();
+  await page.getByText("公众号封面与发布包", { exact: true }).click();
+  const assets = page.getByTestId("wechat-publish-assets");
+  const titles = assets.locator("[data-wechat-cover-artwork] h2");
+  await expect(titles).toHaveText(Array(4).fill("运河散步手记"));
+  await assets.getByRole("switch", { name: "自动使用文章标题" }).click();
+  await expect(titles).toHaveText(["", "", "", ""]);
+  await page.reload();
+  await page.getByRole("button", { name: "准备发布", exact: true }).click();
+  await page.getByText("公众号封面与发布包", { exact: true }).click();
+  await expect(titles).toHaveText(["", "", "", ""]);
+});
+
+for (const viewport of [
+  { width: 320, height: 568 },
+  { width: 390, height: 844 },
+]) {
+  test(`${viewport.width}px 发布文案填写到最后的标签时，复制、下载和关闭仍在屏内`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        configurable: true,
+        value: async (value: string) => {
+          sessionStorage.setItem("test-clipboard", value);
+        },
+      });
+    });
+    await page.getByRole("button", { name: "粘贴我的内容", exact: true }).click();
+    await page.getByRole("textbox", { name: "粘贴我的内容", exact: true }).fill(article);
+    await page.getByRole("button", { name: "使用这篇内容", exact: true }).click();
+    await page.getByRole("button", { name: "准备发布", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "准备发布", exact: true });
+    const title = dialog.getByRole("textbox", { name: "标题", exact: true });
+    await expect(title).toBeInViewport();
+    await title.fill("散步攻略");
+    await dialog.getByRole("textbox", { name: "正文", exact: true }).fill("从桥西出发。");
+    const tag = dialog.getByRole("textbox", { name: "标签", exact: true });
+    await tag.scrollIntoViewIfNeeded();
+    await tag.fill("运河");
+    await expect(tag).toBeInViewport();
+    const copy = dialog.getByRole("button", { name: "复制正文与标签", exact: true });
+    const downloadButton = dialog.getByRole("button", {
+      name: "下载图片与文案发布包",
+      exact: true,
+    });
+    const close = dialog.getByRole("button", { name: "关闭", exact: true });
+    for (const control of [copy, downloadButton, close]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+    }
+
+    await copy.click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("test-clipboard")))
+      .toBe("从桥西出发。\n\n#运河");
+
+    await tag.fill("周末");
+    const download = page.waitForEvent("download");
+    await downloadButton.click();
+    const zip = await JSZip.loadAsync(await readFile((await (await download).path())!));
+    const bodyFile = Object.keys(zip.files).find((name) => name.endsWith("-body.txt"))!;
+    expect(await zip.file(bodyFile)!.async("string")).toBe("从桥西出发。\n\n#运河 #周末");
+    await close.click();
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
+test("模拟手机输入法缩小可视区域时，最后的标签与发布操作同时可见", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "准备发布", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "准备发布", exact: true });
+  const tag = dialog.getByRole("textbox", { name: "标签", exact: true });
+  await tag.scrollIntoViewIfNeeded();
+  await tag.focus();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperties(viewport, {
+      height: { configurable: true, value: 330 },
+      offsetTop: { configurable: true, value: 48 },
+    });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  const footer = dialog.locator("footer");
+  await expect
+    .poll(() => dialog.evaluate((element) => element.getBoundingClientRect().top))
+    .toBeGreaterThanOrEqual(48);
+  await expect
+    .poll(() => footer.evaluate((element) => element.getBoundingClientRect().bottom))
+    .toBeLessThanOrEqual(378);
+  const area = dialog.locator("[data-publish-scroll]");
+  await expect
+    .poll(async () => {
+      const [field, scroll] = await Promise.all([tag.boundingBox(), area.boundingBox()]);
+      return Boolean(
+        field &&
+        scroll &&
+        field.y >= scroll.y &&
+        field.y + field.height <= scroll.y + scroll.height,
+      );
+    })
+    .toBe(true);
+});
+
+test("小红书发布说明标题超限字数和未加入的标签，复制保留完整标题", async ({ page }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      configurable: true,
+      value: async (value: string) => {
+        sessionStorage.setItem("test-clipboard", value);
+      },
+    });
+  });
+  await page.getByRole("button", { name: "准备发布", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "准备发布", exact: true });
+  const title = dialog.getByRole("textbox", { name: "标题", exact: true });
+  const overLimit = "字".repeat(24);
+  await title.fill(overLimit);
+  await expect(title).toHaveAccessibleDescription("发布标题超出 4 字。");
+  await expect(dialog.getByRole("status")).toContainText("发布标题超出 4 字。");
+  await dialog.getByRole("button", { name: "复制标题", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => sessionStorage.getItem("test-clipboard")))
+    .toBe(overLimit);
+  await expect(
+    page.locator("[data-sonner-toast]").filter({ hasText: "已复制小红书标题" }),
+  ).toContainText("发布标题超出 4 字。");
+
+  const tag = dialog.getByRole("textbox", { name: "标签", exact: true });
+  const firstTen = Array.from({ length: 10 }, (_, index) => `标签${index + 1}`);
+  await tag.fill([...firstTen, "摄影", "标签1", "摄影", "散步"].join(" "));
+  await title.click();
+  await expect(tag).toHaveValue("摄影 散步");
+  await expect(tag).toHaveAccessibleDescription(/未添加：#摄影 #散步/);
+  await expect(dialog.getByRole("button", { name: "#标签10", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "#摄影", exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "#标签1", exact: true }).click();
+  await tag.press("Enter");
+  await expect(dialog.getByRole("button", { name: "#摄影", exact: true })).toBeVisible();
+  await expect(tag).toHaveValue("散步");
+  await expect(tag).toHaveAccessibleDescription(/未添加：#散步/);
+  await title.fill("字".repeat(20));
+  await expect(title).toHaveAttribute("aria-invalid", "false");
+  await expect(dialog.getByRole("status")).not.toContainText("发布标题超出");
 });

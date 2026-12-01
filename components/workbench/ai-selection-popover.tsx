@@ -90,6 +90,7 @@ export function AiSelectionPopover({ editorRef }: AiSelectionPopoverProps) {
   const { config, configured, openSettings } = useAi();
 
   const [rect, setRect] = React.useState<EditorSelectionRect | null>(null);
+  const [searching, setSearching] = React.useState(false);
   const [dragging, setDragging] = React.useState(false);
   const [action, setAction] = React.useState<SelectionAction | null>(null);
   const [instruction, setInstruction] = React.useState("");
@@ -131,9 +132,14 @@ export function AiSelectionPopover({ editorRef }: AiSelectionPopoverProps) {
     const sync = () => setRect(api.getSelectionRect());
     sync();
     const unsubscribe = api.subscribeSelection(sync);
+    const unsubscribeSearch = api.subscribeSearchPanel((open) => {
+      setSearching(open);
+      if (!open) sync();
+    });
     window.addEventListener("resize", sync);
     return () => {
       unsubscribe();
+      unsubscribeSearch();
       window.removeEventListener("resize", sync);
     };
   }, [editorRef]);
@@ -153,7 +159,7 @@ export function AiSelectionPopover({ editorRef }: AiSelectionPopoverProps) {
 
   // Esc 关掉浮层，交互上和搜索面板一致。
   React.useEffect(() => {
-    if (!panelOpen) return;
+    if (!panelOpen || searching) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -162,7 +168,7 @@ export function AiSelectionPopover({ editorRef }: AiSelectionPopoverProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [panelOpen, close]);
+  }, [panelOpen, searching, close]);
 
   const start = React.useCallback(
     async (nextAction: AiAction, reuse?: FrozenSelection) => {
@@ -295,7 +301,7 @@ export function AiSelectionPopover({ editorRef }: AiSelectionPopoverProps) {
   };
 
   const visible = Boolean(rect) && !dragging;
-  if (!visible && !panelOpen) return null;
+  if (searching || (!visible && !panelOpen)) return null;
 
   const position = anchor ?? rect;
   if (!position) return null;

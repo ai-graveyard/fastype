@@ -68,6 +68,8 @@ export function parsePrefs(raw: unknown): Prefs | null {
 export interface Draft {
   filename: string;
   content: string;
+  /** 各发布字段上次核对时的正文建议，仅随本地草稿保存。 */
+  xhsCopySource?: { title: string; content: string };
   /** 最后一次写入本地草稿的时间戳。 */
   savedAt: number;
 }
@@ -81,6 +83,10 @@ export function parseDraft(raw: unknown): Draft | null {
   return {
     filename: typeof input.filename === "string" ? input.filename : "",
     content: input.content,
+    ...(typeof input.xhsCopySource?.title === "string" &&
+      typeof input.xhsCopySource.content === "string" && {
+        xhsCopySource: { title: input.xhsCopySource.title, content: input.xhsCopySource.content },
+      }),
     savedAt: typeof input.savedAt === "number" ? input.savedAt : 0,
   };
 }

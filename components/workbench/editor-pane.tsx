@@ -136,6 +136,7 @@ export function EditorPane({
   const { insertFiles, busy: imageBusy } = useImageInsert(editorRef);
   const [imageDragging, setImageDragging] = React.useState(false);
   const [imageMenuOpen, setImageMenuOpen] = React.useState(false);
+  const selectedHeadingLine = React.useRef<number | null>(null);
   const headings = React.useMemo(() => extractMarkdownOutline(content), [content]);
   /** 裁剪器要的是能直接加载的地址，所以连同解析好的 src 一起存下来。 */
   const [cropping, setCropping] = React.useState<{
@@ -158,7 +159,7 @@ export function EditorPane({
       }
       setCropping({ image, src });
     },
-    [t],
+    [setCropping, t],
   );
 
   /** Capture before CodeMirror handles the plain-text clipboard flavor. */
@@ -304,14 +305,23 @@ export function EditorPane({
                 <ListTree />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-h-80 w-72 overflow-y-auto">
+            <DropdownMenuContent
+              align="start"
+              className="max-h-80 w-72 overflow-y-auto"
+              onCloseAutoFocus={(event) => {
+                const line = selectedHeadingLine.current;
+                if (line === null) return;
+                selectedHeadingLine.current = null;
+                event.preventDefault();
+                editorRef.current?.focusHeading(line);
+              }}
+            >
               {headings.map((heading) => (
                 <DropdownMenuItem
                   key={`${heading.line}-${heading.text}`}
                   className="gap-3"
                   onSelect={() => {
-                    editorRef.current?.scrollToLine(heading.line);
-                    editorRef.current?.focus();
+                    selectedHeadingLine.current = heading.line;
                   }}
                 >
                   <span

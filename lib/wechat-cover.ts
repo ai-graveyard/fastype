@@ -27,7 +27,7 @@ export interface WechatCover {
 export const DEFAULT_WECHAT_COVER: WechatCover = {
   wideImage: "",
   squareImage: "",
-  useDocumentTitle: false,
+  useDocumentTitle: true,
   title: "",
   subtitle: "",
   textColor: "#ffffff",
@@ -74,7 +74,7 @@ export function parseWechatCover(raw: unknown): WechatCover | null {
     useDocumentTitle:
       typeof input.useDocumentTitle === "boolean"
         ? input.useDocumentTitle
-        : DEFAULT_WECHAT_COVER.useDocumentTitle,
+        : !text(input.title, 120).trim(),
     title: text(input.title, 120),
     subtitle: text(input.subtitle, 160),
     textColor: color(input.textColor, DEFAULT_WECHAT_COVER.textColor),

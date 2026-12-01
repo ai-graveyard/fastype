@@ -314,9 +314,7 @@ export function WechatCoverEditor({
   const [safeArea, setSafeArea] = React.useState(true);
   const [exporting, setExporting] = React.useState(false);
 
-  const resolvedTitle = wechatCover.useDocumentTitle
-    ? documentTitle || t("wechat.coverTitleFallback")
-    : wechatCover.title;
+  const resolvedTitle = wechatCover.useDocumentTitle ? documentTitle : wechatCover.title;
 
   const setCover = (patch: Partial<WechatCover>) => setWechatCover(patch);
 
@@ -438,6 +436,19 @@ export function WechatCoverEditor({
           </div>
         ) : null}
 
+        {publishOnly && (
+          <div className="flex items-center justify-between gap-4">
+            <Label htmlFor="publish-cover-auto-title">{t("wechat.coverAutoTitle")}</Label>
+            <Switch
+              id="publish-cover-auto-title"
+              checked={wechatCover.useDocumentTitle}
+              onCheckedChange={(useDocumentTitle) => setCover({ useDocumentTitle })}
+            />
+          </div>
+        )}
+        {wechatCover.useDocumentTitle && !documentTitle && (
+          <p className="text-xs text-muted-foreground">{t("wechat.coverTitleFallback")}</p>
+        )}
         <div className={publishOnly ? "grid gap-6 sm:grid-cols-2" : "grid gap-4"}>
           <CoverPreviewCard
             embedded={publishOnly}

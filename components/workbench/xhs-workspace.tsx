@@ -49,7 +49,10 @@ import { PlatformModeSwitcher } from "@/components/workbench/platform-mode-switc
 import { ProfileCard } from "@/components/workbench/profile-button";
 import { SettingExample, XhsSettingExample } from "@/components/workbench/setting-example";
 import { SettingsOutline } from "@/components/workbench/settings-outline";
-import { XhsContentEditor } from "@/components/workbench/xhs-content-editor";
+import {
+  XhsContentEditor,
+  type XhsPublishingProps,
+} from "@/components/workbench/xhs-content-editor";
 import {
   CoverGraphicsControls,
   CoverGraphicsEditor,
@@ -77,7 +80,6 @@ import {
   type XhsIdentifierPosition,
 } from "@/lib/themes/xhs";
 import { extractTitleFromSource } from "@/lib/markdown/parse";
-import type { XhsMetadata } from "@/lib/markdown/xhs-frontmatter";
 import type { TKey } from "@/lib/i18n";
 import type { PlatformEditorMode } from "@/lib/types";
 import { cn, scrollToSection } from "@/lib/utils";
@@ -86,7 +88,7 @@ import { useElementWidth } from "@/hooks/use-media-query";
 
 export type XhsWorkspaceTab = "image" | "content" | "cover" | "theme" | "typography" | "enhance";
 
-interface XhsWorkspaceProps {
+interface XhsWorkspaceProps extends XhsPublishingProps {
   activeTab: XhsWorkspaceTab;
   onActiveTabChange: (tab: XhsWorkspaceTab) => void;
   contentMode: PlatformEditorMode;
@@ -94,8 +96,6 @@ interface XhsWorkspaceProps {
   editorRef: React.RefObject<EditorApi | null>;
   content: string;
   onContentChange: (value: string) => void;
-  metadata: XhsMetadata;
-  onMetadataChange: (patch: Partial<XhsMetadata>) => void;
   onSelectionChange: (info: EditorSelectionInfo) => void;
   resetKey: string;
   savePending: boolean;
@@ -245,6 +245,7 @@ export function XhsWorkspace({
   content,
   onContentChange,
   metadata,
+  xhsCopySource,
   onMetadataChange,
   onSelectionChange,
   resetKey,
@@ -385,6 +386,7 @@ export function XhsWorkspace({
         <XhsContentEditor
           sourceBody={content}
           metadata={metadata}
+          xhsCopySource={xhsCopySource}
           onMetadataChange={onMetadataChange}
         />
       </TabsContent>

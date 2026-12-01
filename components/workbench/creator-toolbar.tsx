@@ -17,6 +17,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { htmlToMarkdown } from "@/lib/markdown/from-html";
+import { extractMarkdownOutline } from "@/lib/markdown/outline";
+import { markdownToPlainText } from "@/lib/markdown/plain-text";
+import { countText } from "@/lib/markdown/stats";
+import { parseXhsMarkdown } from "@/lib/markdown/xhs-frontmatter";
 import type { LayoutBlock } from "@/lib/markdown/layout-anchors";
 import { readHistory, type DraftSnapshot } from "@/lib/storage/history";
 import type { DocumentLayout } from "@/lib/storage/document-layout";
@@ -49,6 +53,19 @@ export function CreatorToolbar({
   const [pasted, setPasted] = React.useState("");
   const [snapshots, setSnapshots] = React.useState<DraftSnapshot[]>([]);
   const [selected, setSelected] = React.useState<DraftSnapshot | null>(null);
+  const historyEntries = React.useMemo(
+    () =>
+      snapshots.map((snapshot) => {
+        const { body } = parseXhsMarkdown(snapshot.content);
+        const [heading] = extractMarkdownOutline(body);
+        return {
+          snapshot,
+          title: heading ? markdownToPlainText(heading.text) || heading.text : snapshot.filename,
+          words: countText(markdownToPlainText(body)).words,
+        };
+      }),
+    [snapshots],
+  );
   const pasteRef = React.useRef<HTMLTextAreaElement>(null);
   const titleKey =
     panel === "paste"
@@ -236,19 +253,26 @@ export function CreatorToolbar({
               {snapshots.length ? (
                 <div className="grid min-h-0 gap-4 sm:grid-cols-[200px_1fr]">
                   <div className="max-h-80 space-y-2 overflow-y-auto">
-                    {snapshots.map((snapshot) => {
+                    {historyEntries.map(({ snapshot, title, words }) => {
                       const time = new Date(snapshot.savedAt).toLocaleString(locale);
                       return (
                         <button
                           key={snapshot.id}
                           aria-pressed={selected?.id === snapshot.id}
-                          aria-label={t("creator.historySelect", { time })}
+                          aria-label={t("creator.historySelect", { title, time })}
                           className="w-full rounded-lg border border-border p-3 text-left text-xs aria-pressed:border-brand-primary aria-pressed:bg-accent"
                           onClick={() => setSelected(snapshot)}
                         >
-                          <span className="block font-medium">{time}</span>
+                          <span className="block truncate text-sm font-medium" title={title}>
+                            {title}
+                          </span>
+                          {title !== snapshot.filename && (
+                            <span className="mt-1 block truncate text-muted-foreground">
+                              {snapshot.filename}
+                            </span>
+                          )}
                           <span className="mt-1 block truncate text-muted-foreground">
-                            {snapshot.filename}
+                            {time} · {t("status.words", { n: words })}
                           </span>
                         </button>
                       );

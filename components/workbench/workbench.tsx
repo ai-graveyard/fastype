@@ -84,6 +84,7 @@ import {
   estimateReadingMinutes,
 } from "@/lib/markdown/stats";
 import {
+  suggestXhsMetadata,
   formatXhsPublishBody,
   DEFAULT_XHS_METADATA,
   parseXhsMarkdown,
@@ -145,6 +146,9 @@ export function Workbench() {
     content,
     filename,
     autoSavePending,
+    draftConflict,
+    downloadMarkdown,
+    xhsCopySource,
     setContent,
     pending,
     resolvePending,
@@ -210,17 +214,30 @@ export function Workbench() {
   const debounced = useDebouncedValue(imageContent, PREVIEW_DEBOUNCE_MS);
 
   const setImageContent = React.useCallback(
-    (body: string) =>
-      setContent(stringifyXhsMarkdown(body, parsedDocument.xhs, parsedDocument.otherData)),
-    [parsedDocument.otherData, parsedDocument.xhs, setContent],
+    (body: string) => {
+      // 旧草稿只有发布文案；第一次改正文时保留改前的建议，供发布时比较。
+      const baseline =
+        xhsCopySource ??
+        (xhsMetadata.title || xhsMetadata.content ? suggestXhsMetadata(imageContent) : undefined);
+      setContent(
+        stringifyXhsMarkdown(body, parsedDocument.xhs, parsedDocument.otherData),
+        baseline,
+      );
+    },
+    [imageContent, parsedDocument, xhsMetadata, xhsCopySource, setContent],
   );
 
   const setXhsMetadata = React.useCallback(
-    (patch: Partial<XhsMetadata>) =>
+    (patch: Partial<XhsMetadata>, source: Pick<XhsMetadata, "title" | "content">) =>
       setContent(
         stringifyXhsMarkdown(imageContent, { ...xhsMetadata, ...patch }, parsedDocument.otherData),
+        {
+          title: patch.title === undefined && xhsCopySource ? xhsCopySource.title : source.title,
+          content:
+            patch.content === undefined && xhsCopySource ? xhsCopySource.content : source.content,
+        },
       ),
-    [imageContent, parsedDocument.otherData, setContent, xhsMetadata],
+    [imageContent, parsedDocument.otherData, setContent, xhsMetadata, xhsCopySource],
   );
 
   // 正文里的图片是指向 IndexedDB 的引用，渲染前换成 data URI（hooks/use-image-library.ts）。
@@ -407,7 +424,7 @@ export function Workbench() {
           next.slice(0, item.from) +
           stringifyImageMarkup({ ...item, src: ref }) +
           next.slice(item.to);
-      setContent(next);
+      setContent(next, xhsCopySource);
       toast.success(t("creator.imageReplaced"));
       return true;
     } catch {
@@ -587,7 +604,7 @@ export function Workbench() {
       exportBusy.current = false;
     }
   };
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     exportPngRef.current = handleExportPng;
   });
 
@@ -689,6 +706,7 @@ export function Workbench() {
         onContentChange={setImageContent}
         onBeforeReplaceDocument={checkpoint}
         metadata={xhsMetadata}
+        xhsCopySource={xhsCopySource}
         onMetadataChange={setXhsMetadata}
         onSelectionChange={setCursor}
         resetKey={filename}
@@ -822,6 +840,17 @@ export function Workbench() {
         onLayoutChange={documentLayoutStore.set}
       />
       <QuotaWarningBanner />
+      {draftConflict && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warning/50 bg-card px-3 py-2 text-sm"
+        >
+          <span>{t("doc.externalDraftConflict")}</span>
+          <Button size="sm" variant="outline" onClick={() => void downloadMarkdown()}>
+            {t("doc.downloadLocalCopy")}
+          </Button>
+        </div>
+      )}
 
       <main id="main-content" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card">
         {narrow ? (
@@ -941,6 +970,7 @@ export function Workbench() {
           onOpenChange={setPublishOpen}
           platform={view}
           metadata={xhsMetadata}
+          xhsCopySource={xhsCopySource}
           onMetadataChange={setXhsMetadata}
           source={imageContent}
           total={pageInfo.total}

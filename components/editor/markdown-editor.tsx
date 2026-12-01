@@ -34,6 +34,7 @@ import {
   type Extension,
   Facet,
   type Range,
+  StateEffect,
   StateField,
   type Transaction,
 } from "@codemirror/state";
@@ -138,6 +139,7 @@ export interface EditorApi {
   getScrollLine: () => number | null;
   /** 把带小数的行号滚到视口顶端，和 getScrollLine 是一对逆操作。 */
   scrollToLine: (line: number) => void;
+  focusHeading: (line: number) => void;
   /** 滚动条位置变化时触发，供预览跟随。 */
   subscribeScroll: (listener: () => void) => () => void;
   openSearch: () => void;
@@ -171,6 +173,26 @@ interface MarkdownEditorProps {
 }
 
 const externalValueSync = Annotation.define<boolean>();
+const isSearchSelection = StateField.define<boolean>({
+  create: () => false,
+  update: (previous, tr) => (tr.selection ? tr.isUserEvent("select.search") : previous),
+});
+
+const markHeading = StateEffect.define<number | null>();
+const headingMarker = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(current, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(markHeading)) {
+        return effect.value === null
+          ? Decoration.none
+          : Decoration.set([Decoration.line({ class: "cm-outline-target" }).range(effect.value)]);
+      }
+    }
+    return tr.docChanged || tr.selection ? Decoration.none : current;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 /**
  * Lovtype 源码模式的 CodeMirror 主题。
@@ -242,6 +264,9 @@ const baseTheme = EditorView.theme({
   ".cm-panel input, .cm-panel button": {
     fontFamily: "inherit",
     borderRadius: "4px",
+  },
+  ".cm-outline-target": {
+    backgroundColor: "color-mix(in oklab, var(--brand-primary) 14%, transparent)",
   },
   ".cm-searchMatch": {
     backgroundColor: "color-mix(in oklab, var(--warning) 35%, transparent)",
@@ -1267,6 +1292,7 @@ function viewportTopInDocument(view: EditorView): number {
 function selectSearchMatch(view: EditorView, match: { from: number; to: number }) {
   view.dispatch({
     selection: { anchor: match.from, head: match.to },
+    userEvent: "select.search",
     effects: EditorView.scrollIntoView(match.from, { y: "center" }),
   });
 }
@@ -1289,6 +1315,7 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
   ) {
     const hostRef = React.useRef<HTMLDivElement>(null);
     const viewRef = React.useRef<EditorView | null>(null);
+    const headingTimer = React.useRef<number | undefined>(undefined);
     const searchPanelListenersRef = React.useRef(new Set<(open: boolean) => void>());
     const searchUpdateListenersRef = React.useRef(new Set<() => void>());
     const selectionListenersRef = React.useRef(new Set<() => void>());
@@ -1312,6 +1339,7 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
     React.useEffect(() => {
       const host = hostRef.current;
       if (!host) return;
+      const searchPanelListeners = searchPanelListenersRef.current;
 
       const extensions: Extension[] = [
         EditorState.transactionFilter.of((transaction) => {
@@ -1334,6 +1362,8 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
         dataUrlFoldField,
         modeCompartmentRef.current.of(editorModeExtensions(mode)),
         history(),
+        isSearchSelection,
+        headingMarker,
         closeBrackets(),
         indentOnInput(),
         bracketMatching(),
@@ -1355,30 +1385,19 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
         EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
         keymap.of([
           ...closeBracketsKeymap,
-          {
-            key: "Mod-f",
-            run: (view) => {
-              openSearchPanel(view);
-              searchPanelListenersRef.current.forEach((listener) => listener(true));
-              return true;
-            },
-          },
-          {
-            key: "Escape",
-            run: (view) => {
-              if (!searchPanelOpen(view.state)) return false;
-              closeSearchPanel(view);
-              searchPanelListenersRef.current.forEach((listener) => listener(false));
-              return true;
-            },
-          },
           ...searchKeymap,
           ...historyKeymap,
           ...defaultKeymap,
           indentWithTab,
         ]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          const searching = searchPanelOpen(update.state);
+          if (searching !== searchPanelOpen(update.startState)) {
+            searchPanelListeners.forEach((listener) => listener(searching));
+          }
+          if (
+            update.transactions.some((tr) => tr.docChanged && !tr.annotation(externalValueSync))
+          ) {
             onChangeRef.current(update.state.doc.toString());
           }
           if (update.selectionSet || update.docChanged) {
@@ -1414,9 +1433,13 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
 
       return () => {
         view.scrollDOM.removeEventListener("scroll", onScroll);
+        window.clearTimeout(headingTimer.current);
         view.destroy();
         viewRef.current = null;
         codeLanguagesAppliedRef.current = false;
+        if (searchPanelOpen(view.state)) {
+          searchPanelListeners.forEach((listener) => listener(false));
+        }
       };
       // resetKey 变化才重建：新建/打开文件时清空撤销历史。
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1476,7 +1499,8 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
 
         getSelectionRect: () => {
           const view = viewRef.current;
-          if (!view) return null;
+          if (!view || view.state.field(isSearchSelection) || searchPanelOpen(view.state))
+            return null;
           const { from, to } = view.state.selection.main;
           if (from === to) return null;
           const start = view.coordsAtPos(from);
@@ -1705,6 +1729,24 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
           return line + Math.min(Math.max(progress, 0), 1);
         },
 
+        focusHeading: (line) => {
+          const view = viewRef.current;
+          if (!view || line < 1 || line > view.state.doc.lines) return;
+          const heading = view.state.doc.line(line);
+          view.focus();
+          view.dispatch({
+            selection: { anchor: heading.to },
+            effects: [
+              EditorView.scrollIntoView(heading.to, { y: "center" }),
+              markHeading.of(heading.from),
+            ],
+          });
+          window.clearTimeout(headingTimer.current);
+          headingTimer.current = window.setTimeout(() => {
+            view.dispatch({ effects: markHeading.of(null) });
+          }, 1200);
+        },
+
         scrollToLine: (line) => {
           const view = viewRef.current;
           if (!view) return;
@@ -1726,14 +1768,12 @@ export const MarkdownEditor = React.forwardRef<EditorApi, MarkdownEditorProps>(
           const view = viewRef.current;
           if (!view) return;
           openSearchPanel(view);
-          searchPanelListenersRef.current.forEach((listener) => listener(true));
         },
 
         closeSearch: () => {
           const view = viewRef.current;
           if (!view) return;
           closeSearchPanel(view);
-          searchPanelListenersRef.current.forEach((listener) => listener(false));
         },
 
         configureSearch: (searchText, replacement) => {

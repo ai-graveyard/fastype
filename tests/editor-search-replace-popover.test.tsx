@@ -28,6 +28,7 @@ function createEditorApi(): EditorApi {
     locateText: vi.fn(() => true),
     getScrollLine: vi.fn(() => 1),
     scrollToLine: vi.fn(),
+    focusHeading: vi.fn(),
     subscribeScroll: vi.fn(() => () => undefined),
     openSearch: vi.fn(),
     closeSearch: vi.fn(),

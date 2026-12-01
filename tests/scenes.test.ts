@@ -37,6 +37,10 @@ describe("场景模板与编辑偏好", () => {
     );
     expect(parseWechatCover(cover)).toEqual(cover);
     expect(cover.title).toBe("自定义封面");
+    expect(
+      sceneWechatCover(scene.id, { ...DEFAULT_WECHAT_COVER, useDocumentTitle: false }, wechat)
+        .useDocumentTitle,
+    ).toBe(false);
   });
   it("旧偏好默认可编辑预览，源码选择可以恢复", () => {
     expect(parsePrefs({})?.platformModes).toEqual({ xhs: "preview", wechat: "preview" });

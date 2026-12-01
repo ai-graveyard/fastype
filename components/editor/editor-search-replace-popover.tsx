@@ -118,12 +118,12 @@ export function EditorSearchReplacePopover({ editorRef }: EditorSearchReplacePop
           onEscapeKeyDown={() => handleOpenChange(false)}
         >
           <div className="flex items-center gap-2">
-            <div className="relative min-w-0 flex-1">
+            <div className="relative flex min-w-0 flex-1 items-center rounded-md border border-border bg-card/60 px-0.5 focus-within:border-ring">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="absolute left-0.5 top-1/2 z-10 size-7 -translate-y-1/2 text-muted-foreground"
+                className="size-7 shrink-0 text-muted-foreground"
                 onClick={() => setReplaceOpen((value) => !value)}
                 aria-label={t(replaceOpen ? "editor.collapseReplace" : "editor.expandReplace")}
                 title={t(replaceOpen ? "editor.collapseReplace" : "editor.expandReplace")}
@@ -142,7 +142,7 @@ export function EditorSearchReplacePopover({ editorRef }: EditorSearchReplacePop
                   if (event.key === "Escape") handleOpenChange(false);
                 }}
                 placeholder={t("editor.searchPlaceholder")}
-                className="h-8 pl-8 pr-16"
+                className="h-[30px] min-w-0 flex-1 border-0 bg-transparent pl-1 pr-16 shadow-none"
               />
               {hasQuery ? (
                 <span

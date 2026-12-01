@@ -37,7 +37,7 @@ function createEditorApi(value: string): EditorApi {
     subscribeSearchPanel: () => () => undefined,
     subscribeSearchUpdate: () => () => undefined,
     getSearchStatus: () => ({ current: 0, count: 0 }),
-    scrollToLine: () => undefined,
+    focusHeading: () => undefined,
     focus: () => undefined,
   } as unknown as EditorApi;
 }
@@ -88,10 +88,10 @@ describe("编辑器保存状态", () => {
 });
 
 describe("编辑器文章目录", () => {
-  it("点击标题后滚动到对应源码行", async () => {
+  it("选中标题、菜单关闭后把编辑焦点移到对应源码行", async () => {
     const content = "# 开头\n\n## 第二章";
     const api = createEditorApi(content);
-    const scrollToLine = vi.spyOn(api, "scrollToLine");
+    const focusHeading = vi.spyOn(api, "focusHeading");
     renderPane(false, { current: api }, content);
 
     fireEvent.pointerDown(screen.getByRole("button", { name: /Document outline|文章目录/ }), {
@@ -101,7 +101,7 @@ describe("编辑器文章目录", () => {
     });
     fireEvent.click(await screen.findByText("第二章"));
 
-    expect(scrollToLine).toHaveBeenCalledWith(3);
+    await waitFor(() => expect(focusHeading).toHaveBeenCalledWith(3));
   });
 });
 

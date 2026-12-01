@@ -179,8 +179,14 @@ describe("用户资料", () => {
 });
 
 describe("公众号封面", () => {
-  it("默认不自动使用文章标题，并提供右对齐", () => {
-    expect(DEFAULT_WECHAT_COVER.useDocumentTitle).toBe(false);
+  it("新封面默认使用文章标题，旧封面保留手写标题与显式空白", () => {
+    expect(DEFAULT_WECHAT_COVER.useDocumentTitle).toBe(true);
+    expect(parseWechatCover({})?.useDocumentTitle).toBe(true);
+    expect(parseWechatCover({ title: "手写封面" })?.useDocumentTitle).toBe(false);
+    expect(parseWechatCover({ useDocumentTitle: false, title: "" })?.useDocumentTitle).toBe(false);
+    expect(
+      parseWechatCover({ useDocumentTitle: true, title: "旧的手写标题" })?.useDocumentTitle,
+    ).toBe(true);
     expect(parseWechatCover({ align: "right" })?.align).toBe("right");
   });
 

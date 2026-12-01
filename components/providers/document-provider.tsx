@@ -60,7 +60,9 @@ interface DocumentContextValue {
   dirty: boolean;
   /** 当前编辑内容还没完成这一轮 3 秒本地自动保存。 */
   autoSavePending: boolean;
-  setContent: (content: string) => void;
+  draftConflict: boolean;
+  xhsCopySource: Draft["xhsCopySource"];
+  setContent: (content: string, xhsCopySource?: Draft["xhsCopySource"]) => void;
   setFilename: (filename: string) => void;
   newDocument: () => void;
   openFile: (file: File, handle?: FileSystemFileHandle) => Promise<void>;
@@ -74,9 +76,15 @@ interface DocumentContextValue {
 
 const DocumentContext = React.createContext<DocumentContextValue | null>(null);
 
-interface LocalDoc {
-  filename: string;
-  content: string;
+type LocalDoc = Omit<Draft, "savedAt">;
+
+function sameDraft(a: LocalDoc, b: LocalDoc) {
+  return (
+    a.filename === b.filename &&
+    a.content === b.content &&
+    a.xhsCopySource?.title === b.xhsCopySource?.title &&
+    a.xhsCopySource?.content === b.xhsCopySource?.content
+  );
 }
 
 export function DocumentProvider({ children }: { children: React.ReactNode }) {
@@ -91,7 +99,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     draftStore.getServerSnapshot,
   );
 
-  // 用户动过之后由本地状态接管；在那之前直接展示草稿。
+  // 未落盘或绑定本地文件的编辑保留在本页，其余时间直接订阅共享草稿。
   const [local, setLocal] = React.useState<LocalDoc | null>(null);
   const [pending, setPending] = React.useState<PendingAction | null>(null);
   const [autoSavePending, setAutoSavePending] = React.useState(false);
@@ -113,15 +121,13 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   const autoSaveTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSaveVersion = React.useRef(0);
   const contentChangeVersion = React.useRef(0);
-  const pendingAutoSave = React.useRef<{ content: string; filename: string } | null>(null);
-  const lastDraftWriteAt = React.useRef(0);
-  const draftRevisionInitialized = React.useRef(false);
-  const draftConflictNotified = React.useRef(false);
+  const pendingAutoSave = React.useRef<LocalDoc | null>(null);
+  const baseDraft = React.useRef<Draft | null>(null);
+  const [draftConflict, setDraftConflict] = React.useState(false);
 
   const lastSnapshotAt = React.useRef(0);
 
-  const filename = local?.filename ?? storedDraft.filename ?? "";
-  const content = local?.content ?? storedDraft.content ?? "";
+  const { filename, content, xhsCopySource } = local ?? storedDraft;
   const dirty = content !== persisted;
 
   // 恢复提示是纯副作用，不改状态：状态已经由 store 直接给出了。
@@ -142,41 +148,40 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
 
   // 异步收尾时要判断正文有没有被改过，靠 ref 拿当下这一份。
   const contentRef = React.useRef(content);
-  React.useEffect(() => {
+  const filenameRef = React.useRef(filename || defaultName);
+  const copySourceRef = React.useRef(xhsCopySource);
+  React.useLayoutEffect(() => {
+    copySourceRef.current = xhsCopySource;
     contentRef.current = content;
+    filenameRef.current = filename || defaultName;
   });
 
-  React.useEffect(() => {
-    if (!hydrated || draftRevisionInitialized.current) return;
-    draftRevisionInitialized.current = true;
-    lastDraftWriteAt.current = storedDraft.savedAt;
-  }, [hydrated, storedDraft.savedAt]);
+  React.useLayoutEffect(() => {
+    // 只有正在展示共享草稿时才能推进基线；本页未落盘的分支仍以编辑前的版本为准。
+    if (hydrated && !local) baseDraft.current = storedDraft;
+  }, [hydrated, local, storedDraft]);
 
-  const writeDraftSafely = React.useCallback(
-    (draft: Draft) => {
-      const current = readRecord(StorageKey.draft, parseDraft, DEFAULT_DRAFT);
-      const conflicts =
-        draftRevisionInitialized.current &&
-        current.found &&
-        current.value.savedAt > lastDraftWriteAt.current &&
-        current.value.content !== draft.content;
-      if (conflicts) {
-        if (!draftConflictNotified.current) {
-          draftConflictNotified.current = true;
-          toast.error(t("doc.externalDraftConflict"), { duration: 12_000 });
-        }
-        return false;
-      }
+  const writeDraftSafely = React.useCallback((draft: Draft) => {
+    const current = readRecord(StorageKey.draft, parseDraft, DEFAULT_DRAFT);
+    if (
+      current.found &&
+      baseDraft.current &&
+      !sameDraft(current.value, baseDraft.current) &&
+      !sameDraft(current.value, draft)
+    ) {
+      setDraftConflict(true);
+      return "conflict";
+    }
 
-      const result = draftStore.setQuiet(draft);
-      if (result.ok) {
-        lastDraftWriteAt.current = draft.savedAt;
-        draftConflictNotified.current = false;
-      }
-      return result.ok;
-    },
-    [t],
-  );
+    const result = draftStore.setQuiet(draft);
+    if (result.ok) {
+      baseDraft.current = draft;
+      setDraftConflict(false);
+      // 与打开的文件绑定时不能接收别页的内容并将其写回原文件。
+      if (!handleRef.current && !pendingAutoSave.current) setLocal(null);
+    }
+    return result.ok ? "saved" : "failed";
+  }, []);
 
   /**
    * 启动时整理图片库。
@@ -194,16 +199,34 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     if (!hydrated || sweptRef.current) return;
     sweptRef.current = true;
     const initial = contentRef.current;
-    const name = filename || defaultName;
+    const version = contentChangeVersion.current;
 
     void (async () => {
       const imported = await importDataUrls(initial);
       // 迁移期间用户已经动过正文，就别拿旧内容盖回去；这一批图下次启动会被当作无引用清掉。
-      if (imported.content !== initial && contentRef.current === initial) {
-        setLocal({ filename: name, content: imported.content });
+      if (
+        imported.content !== initial &&
+        version === contentChangeVersion.current &&
+        contentRef.current === initial
+      ) {
+        const name = filenameRef.current;
+        contentRef.current = imported.content;
+        setLocal({
+          filename: name,
+          content: imported.content,
+          xhsCopySource: copySourceRef.current,
+        });
+        if (pendingAutoSave.current) {
+          pendingAutoSave.current = {
+            ...pendingAutoSave.current,
+            filename: name,
+            content: imported.content,
+          };
+        }
         writeDraftSafely({
           filename: name,
           content: imported.content,
+          xhsCopySource: copySourceRef.current,
           savedAt: Date.now(),
         } satisfies Draft);
       }
@@ -214,7 +237,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
       const stored = readAllRawRecords();
       if (stored) await sweepUnusedImages([contentRef.current, ...stored]);
     })();
-  }, [hydrated, defaultName, filename, writeDraftSafely]);
+  }, [hydrated, writeDraftSafely]);
 
   const cancelAutoSave = React.useCallback(() => {
     autoSaveVersion.current += 1;
@@ -226,9 +249,10 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const scheduleAutoSave = React.useCallback(
-    (nextContent: string, nextName: string) => {
+    (doc: LocalDoc) => {
+      setLocal(doc);
       setAutoSavePending(true);
-      pendingAutoSave.current = { content: nextContent, filename: nextName };
+      pendingAutoSave.current = doc;
       autoSaveVersion.current += 1;
       if (autoSaveTimer.current) return;
 
@@ -240,17 +264,16 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
         const version = autoSaveVersion.current;
 
         // 本地草稿始终自动保存；不通知订阅者，避免无意义的重渲染。
-        const draftSaved = writeDraftSafely({
-          filename: pendingSave.filename,
-          content: pendingSave.content,
+        const result = writeDraftSafely({
+          ...pendingSave,
           savedAt: Date.now(),
         } satisfies Draft);
-        setDraftWriteFailed(!draftSaved);
-        if (draftSaved) setAutoSavePending(false);
+        setDraftWriteFailed(result !== "saved");
+        if (result === "saved") setAutoSavePending(false);
 
         // 通过文件选择器打开的文档同时静默写回原文件。
         const handle = handleRef.current;
-        if (!handle) return;
+        if (!handle || result === "conflict") return;
 
         // 写进磁盘的那一份要把图片引用换回 data URI，文件拷到别处才不会缺图。
         void inlineImageRefsStrict(pendingSave.content).then(async (portable) => {
@@ -276,20 +299,25 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setContent = React.useCallback(
-    (next: string) => {
-      const name = filename || defaultName;
+    (next: string, nextCopySource?: Draft["xhsCopySource"]) => {
+      const name = filenameRef.current;
       if (
         next !== contentRef.current &&
         (Date.now() - lastSnapshotAt.current > 60_000 ||
           isMajorReplacement(contentRef.current, next))
       ) {
-        saveSnapshot({ filename: name, content: contentRef.current, savedAt: Date.now() });
+        saveSnapshot({
+          filename: name,
+          content: contentRef.current,
+          xhsCopySource: copySourceRef.current,
+          savedAt: Date.now(),
+        });
         lastSnapshotAt.current = Date.now();
       }
       const version = ++contentChangeVersion.current;
       contentRef.current = next;
-      setLocal({ filename: name, content: next });
-      scheduleAutoSave(next, name);
+      copySourceRef.current = nextCopySource;
+      scheduleAutoSave({ filename: name, content: next, xhsCopySource: nextCopySource });
 
       if (!next.includes("data:image/")) return;
       void importDataUrls(next).then((imported) => {
@@ -300,21 +328,29 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
         ) {
           return;
         }
+        const currentName = filenameRef.current;
         contentRef.current = imported.content;
-        setLocal({ filename: name, content: imported.content });
-        scheduleAutoSave(imported.content, name);
+        scheduleAutoSave({
+          filename: currentName,
+          content: imported.content,
+          xhsCopySource: copySourceRef.current,
+        });
       });
     },
-    [filename, defaultName, scheduleAutoSave],
+    [scheduleAutoSave],
   );
 
   const setFilename = React.useCallback(
     (next: string) => {
       const clean = sanitizeFilename(next, defaultName);
-      setLocal({ filename: clean, content });
-      scheduleAutoSave(content, clean);
+      filenameRef.current = clean;
+      scheduleAutoSave({
+        filename: clean,
+        content: contentRef.current,
+        xhsCopySource: copySourceRef.current,
+      });
     },
-    [content, defaultName, scheduleAutoSave],
+    [defaultName, scheduleAutoSave],
   );
 
   /** 有未保存变更时先确认，再执行会替换正文的操作（PRD FT-DOC-005）。 */
@@ -330,46 +366,65 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   );
 
   const applyDocument = React.useCallback(
-    (nextName: string, nextContent: string, handle?: FileSystemFileHandle) => {
-      saveSnapshot({ filename, content: contentRef.current, savedAt: Date.now() });
+    (
+      nextName: string,
+      nextContent: string,
+      handle?: FileSystemFileHandle,
+      nextCopySource?: Draft["xhsCopySource"],
+    ) => {
+      saveSnapshot({
+        filename: filenameRef.current,
+        content: contentRef.current,
+        xhsCopySource: copySourceRef.current,
+        savedAt: Date.now(),
+      });
       documentLayoutStore.reset();
       lastSnapshotAt.current = 0;
       cancelAutoSave();
       contentChangeVersion.current += 1;
       contentRef.current = nextContent;
+      filenameRef.current = nextName;
       setAutoSavePending(false);
       handleRef.current = handle ?? null;
       setPersisted(nextContent);
-      setLocal({ filename: nextName, content: nextContent });
-      const result = draftStore.setQuiet({
+      copySourceRef.current = nextCopySource;
+      const draft = {
         filename: nextName,
         content: nextContent,
+        xhsCopySource: nextCopySource,
         savedAt: Date.now(),
-      } satisfies Draft);
-      if (result.ok) {
-        const saved = readRecord(StorageKey.draft, parseDraft, DEFAULT_DRAFT).value;
-        lastDraftWriteAt.current = saved.savedAt;
-        draftConflictNotified.current = false;
-      }
+      };
+      const result = draftStore.setQuiet(draft);
+      setLocal(result.ok && !handle ? null : draft);
+      if (result.ok) baseDraft.current = draft;
+      setDraftConflict(false);
       setDraftWriteFailed(!result.ok);
     },
-    [cancelAutoSave, filename],
+    [cancelAutoSave],
   );
 
   const checkpoint = React.useCallback(
-    () => saveSnapshot({ filename, content: contentRef.current, savedAt: Date.now() }),
-    [filename],
+    () =>
+      saveSnapshot({
+        filename: filenameRef.current,
+        content: contentRef.current,
+        xhsCopySource: copySourceRef.current,
+        savedAt: Date.now(),
+      }),
+    [],
   );
   const restoreSnapshot = React.useCallback(
     (snapshot: DraftSnapshot) => {
-      applyDocument(snapshot.filename, snapshot.content);
+      applyDocument(snapshot.filename, snapshot.content, undefined, snapshot.xhsCopySource);
       setPersisted("");
     },
     [applyDocument],
   );
 
   const newDocument = React.useCallback(() => {
-    guard(() => applyDocument(defaultName, ""));
+    guard(() => {
+      applyDocument(defaultName, "");
+    });
   }, [guard, applyDocument, defaultName]);
 
   const openFile = React.useCallback(
@@ -403,6 +458,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   );
 
   const downloadMarkdown = React.useCallback(async () => {
+    const version = autoSaveVersion.current;
     const name = ensureMarkdownExtension(sanitizeFilename(filename, defaultName));
     // 下载下来的必须是自包含的一份：图片引用换回 data URI，不依赖本机 IndexedDB。
     const portable = await inlineImageRefsStrict(content);
@@ -411,12 +467,14 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     downloadText(portable.content, name);
-    setPersisted(content);
-    setAutoSavePending(false);
-    setDraftWriteFailed(false);
+    if (version === autoSaveVersion.current && contentRef.current === content) {
+      setPersisted(content);
+      if (!draftConflict) setAutoSavePending(false);
+      setDraftWriteFailed(false);
+    }
     toast.success(t("doc.downloaded"));
     return true;
-  }, [content, filename, defaultName, t]);
+  }, [content, filename, defaultName, draftConflict, t]);
 
   /** 清除草稿（单独清除或作为「清除全部」的一部分）后回到教程内容，而不是空白文档。 */
   const clearDraft = React.useCallback(() => {
@@ -429,10 +487,13 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
       savedAt: 0,
     };
     draftStore.set(next);
-    lastDraftWriteAt.current = next.savedAt;
-    draftConflictNotified.current = false;
+    baseDraft.current = next;
+    copySourceRef.current = undefined;
+    setDraftConflict(false);
+    setDraftWriteFailed(false);
     contentChangeVersion.current += 1;
     contentRef.current = next.content;
+    filenameRef.current = next.filename;
     /*
      * 正文、头像和封面共用一座图片库，同一张图也可能被多处复用。更新草稿后按全部本地记录
      * 统一清扫，不能只凭旧正文里的 id 直接删本体。
@@ -442,7 +503,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     handleRef.current = null;
     setPersisted("");
     setAutoSavePending(false);
-    setLocal({ filename: next.filename, content: next.content });
+    setLocal(null);
   }, [cancelAutoSave, locale]);
 
   const resolvePending = React.useCallback(
@@ -488,13 +549,12 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
         clearTimeout(autoSaveTimer.current);
         autoSaveTimer.current = null;
       }
-      const draftSaved = writeDraftSafely({
-        filename: pendingSave.filename,
-        content: pendingSave.content,
+      const result = writeDraftSafely({
+        ...pendingSave,
         savedAt: Date.now(),
       } satisfies Draft);
-      setDraftWriteFailed(!draftSaved);
-      if (draftSaved) setAutoSavePending(false);
+      setDraftWriteFailed(result !== "saved");
+      if (result === "saved") setAutoSavePending(false);
     };
 
     const onVisibilityChange = () => {
@@ -518,6 +578,8 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
       content,
       dirty,
       autoSavePending,
+      draftConflict,
+      xhsCopySource,
       setContent,
       setFilename,
       newDocument,
@@ -535,6 +597,8 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
       content,
       dirty,
       autoSavePending,
+      draftConflict,
+      xhsCopySource,
       setContent,
       setFilename,
       newDocument,

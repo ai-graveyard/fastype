@@ -143,7 +143,14 @@ describe("公众号内容编辑器", () => {
       screen
         .getByLabelText(/Use article title automatically|自动使用文章标题/)
         .getAttribute("data-state"),
-    ).toBe("unchecked");
+    ).toBe("checked");
+    // 两个预览和两个导出画布共用标题。
+    expect(
+      Array.from(
+        document.querySelectorAll("[data-wechat-cover-artwork] h2"),
+        (node) => node.textContent,
+      ),
+    ).toEqual(Array(4).fill("自动封面标题"));
     expect(screen.getByRole("button", { name: /Right|右对齐/ })).toBeTruthy();
     expect(
       screen.getByRole("button", {
